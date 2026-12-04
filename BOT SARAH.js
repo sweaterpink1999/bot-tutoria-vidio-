@@ -1,6 +1,3 @@
-// SARAH Telegram Bot — Cloudflare Worker
-// Bindings: SARAH_KV (KV namespace)
-// Secrets: BOT_TOKEN, ADMIN_ID
 
 const KEY = {
   photos: "sarah:photos",
@@ -116,7 +113,8 @@ function menu(isAdmin) {
     keyboard.push([{ text: "📋 Order Menunggu" }]);
     keyboard.push([{ text: "➕ Tambah Poin" }, { text: "➖ Kurangi Poin" }]);
     keyboard.push([{ text: "👤 Cek Saldo" }]);
-    keyboard.push([{ text: "✏️ Edit Judul" }, { text: "🗑 Hapus Konten" }]);
+    keyboard.push([{ text: "✏️ Edit Judul" }, { text: "🖼️ Edit Thumbnail Video" }]);
+    keyboard.push([{ text: "🗑 Hapus Konten" }]);
   }
 
   return { keyboard, resize_keyboard: true };
@@ -262,7 +260,6 @@ async function gallery(chat, userId, type, env, results = null) {
 
     const caption = `${type === "video" ? "🎬" : "🖼️"} ${item.title || "Tanpa judul"}\nID: ${item.id}\n${label}`;
 
-    // Tombol beli satuan dan paket akses tetap tersedia pada preview terkunci.
     const buttons = {
       inline_keyboard: [
         [{
@@ -673,7 +670,6 @@ async function handleAdminState(msg, st, env) {
     return say(chat, `✅ ${n} poin ditambahkan. Saldo baru ${b + n}.`, env);
   }
 
-  // MENU BARU: KURANGI POIN MEMBER
   if (st.action === "subtract_points_user") {
     if (!/^\d+$/.test(txt)) {
       return say(chat, "Masukkan Telegram User ID berupa angka.", env);
@@ -724,7 +720,6 @@ async function handleAdminState(msg, st, env) {
     return say(chat, `Saldo ${txt}: ${await balance(txt, env)} poin.`, env);
   }
 
-  // Hapus konten: kirim ID saja, atau foto ID / video ID.
   if (st.action === "delete_content") {
     const parts = txt.split(/\s+/).filter(Boolean);
     let type = null;
@@ -766,25 +761,113 @@ async function handleAdminState(msg, st, env) {
     return say(chat, `✅ Konten ${type || (photoExists ? "foto" : "video")} dengan ID ${id} berhasil dihapus dari katalog. Catatan kepemilikan pembeli lama tetap tersimpan.`, env);
   }
 
+  // EDIT JUDUL: ID diproses terpisah dari judul baru.
   if (st.action === "edit_title") {
-    const [type, id, ...rest] = txt.split(/\s+/);
-    const title = rest.join(" ");
+    const parts = txt.split(/\s+/).filter(Boolean);
+    let type = null;
+    let id = null;
 
-    if (!["foto", "video"].includes(type) || !id || !title) {
-      return say(chat, "Format: foto ID judul baru atau video ID judul baru.", env);
+    if (parts.length === 1) {
+      id = parts[0];
+    } else if (parts.length === 2 && ["foto", "video"].includes(parts[0].toLowerCase())) {
+      type = parts[0].toLowerCase();
+      id = parts[1];
+    } else {
+      return say(chat, "Kirim ID saja, atau format foto ID / video ID.", env);
     }
 
-    const key = type === "foto" ? KEY.photos : KEY.videos;
+    if (!/^\d+$/.test(id)) {
+      return say(chat, "ID harus berupa angka. Kirim ID saja, atau foto ID / video ID.", env);
+    }
+
+    const photoList = await photos(env);
+    const videoList = await videos(env);
+    const photoItem = photoList.find(x => String(x.id) === id);
+    const videoItem = videoList.find(x => String(x.id) === id);
+
+    if (!type && photoItem && videoItem) {
+      return say(chat, "ID ditemukan di foto dan video. Sebutkan jenisnya: foto ID atau video ID.", env);
+    }
+
+    const resolvedType = type || (photoItem ? "foto" : videoItem ? "video" : null);
+    const item = resolvedType === "foto" ? photoItem : resolvedType === "video" ? videoItem : null;
+
+    if (!item) {
+      return say(chat, `❌ ID ${id} tidak ditemukan di galeri ${type || "foto maupun video"}. Periksa ID lalu coba lagi.`, env);
+    }
+
+    await setState(chat, {
+      action: "edit_title_value",
+      type: resolvedType,
+      item_id: id
+    }, env);
+
+    return say(chat, `✅ Konten ${resolvedType} ditemukan.\nJudul sekarang: ${item.title || "Tanpa judul"}\n\nSekarang kirim judul baru.`, env);
+  }
+
+  if (st.action === "edit_title_value") {
+    if (!txt) return say(chat, "Judul tidak boleh kosong. Kirim judul baru.", env);
+    if (txt.length > 200) return say(chat, "Judul maksimal 200 karakter. Kirim judul yang lebih pendek.", env);
+
+    const key = st.type === "foto" ? KEY.photos : KEY.videos;
     const list = await get(key, env, []);
-    const item = list.find(x => String(x.id) === id);
+    const item = list.find(x => String(x.id) === String(st.item_id));
 
-    if (!item) return say(chat, "ID tidak ditemukan.", env);
+    if (!item) {
+      await clearState(chat, env);
+      return say(chat, "❌ Konten tidak ditemukan lagi. Silakan mulai ulang Edit Judul.", env);
+    }
 
-    item.title = title;
+    item.title = txt;
     await put(key, list, env);
     await clearState(chat, env);
 
-    return say(chat, "✅ Judul diperbarui.", env);
+    return say(chat, `✅ Judul ${st.type} berhasil diperbarui.\nID: ${item.id}\nJudul baru: ${item.title}`, env);
+  }
+
+  // EDIT THUMBNAIL VIDEO
+  if (st.action === "edit_video_thumbnail_id") {
+    const id = txt.trim();
+
+    if (!/^\d+$/.test(id)) {
+      return say(chat, "ID video harus berupa angka. Kirim ID video saja.", env);
+    }
+
+    const list = await videos(env);
+    const item = list.find(x => String(x.id) === id);
+
+    if (!item) {
+      return say(chat, `❌ Video dengan ID ${id} tidak ditemukan. Periksa ID dan coba lagi.`, env);
+    }
+
+    await setState(chat, {
+      action: "edit_video_thumbnail_photo",
+      item_id: id
+    }, env);
+
+    return say(chat, `✅ Video ditemukan: ${item.title || "Tanpa judul"}\nID: ${id}\n\nSekarang kirim foto thumbnail baru. Thumbnail akan tampil buram di galeri.`, env);
+  }
+
+  if (st.action === "edit_video_thumbnail_photo") {
+    if (!msg.photo?.length) {
+      return say(chat, "❌ Kirim gambar sebagai foto Telegram, bukan teks atau file dokumen.", env);
+    }
+
+    const list = await videos(env);
+    const item = list.find(x => String(x.id) === String(st.item_id));
+
+    if (!item) {
+      await clearState(chat, env);
+      return say(chat, "❌ Video tidak ditemukan lagi. Silakan mulai ulang Edit Thumbnail Video.", env);
+    }
+
+    item.thumbnail = msg.photo[msg.photo.length - 1].file_id;
+    item.thumbnailUpdatedAt = Date.now();
+
+    await put(KEY.videos, list, env);
+    await clearState(chat, env);
+
+    return say(chat, `✅ Thumbnail video berhasil diganti dan akan diburamkan otomatis di galeri.\nID Video: ${item.id}\nJudul: ${item.title || "Tanpa judul"}`, env);
   }
 }
 
@@ -836,7 +919,8 @@ async function handleMessage(msg, env) {
     "➖ Kurangi Poin": ["subtract_points_user", "Masukkan Telegram User ID member yang ingin dikurangi poinnya."],
     "👤 Cek Saldo": ["check_balance", "Masukkan Telegram User ID."],
     "🗑 Hapus Konten": ["delete_content", "Kirim ID saja, atau foto ID / video ID."],
-    "✏️ Edit Judul": ["edit_title", "Kirim format: foto ID judul baru atau video ID judul baru."]
+    "✏️ Edit Judul": ["edit_title", "Masukkan ID konten saja. Jika ID ada di foto dan video, gunakan format foto ID atau video ID."],
+    "🖼️ Edit Thumbnail Video": ["edit_video_thumbnail_id", "Masukkan ID video yang ingin diganti thumbnail-nya."]
   };
 
   if (adminActions[txt]) {
