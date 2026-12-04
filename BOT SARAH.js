@@ -114,7 +114,8 @@ function menu(isAdmin) {
     keyboard.push([{ text: "📥 Tambah Video" }, { text: "📸 Tambah Foto" }]);
     keyboard.push([{ text: "💲 Atur Harga" }, { text: "🧾 Atur Top Up" }]);
     keyboard.push([{ text: "📋 Order Menunggu" }]);
-    keyboard.push([{ text: "➕ Tambah Poin" }, { text: "👤 Cek Saldo" }]);
+    keyboard.push([{ text: "➕ Tambah Poin" }, { text: "➖ Kurangi Poin" }]);
+    keyboard.push([{ text: "👤 Cek Saldo" }]);
     keyboard.push([{ text: "✏️ Edit Judul" }, { text: "🗑 Hapus Konten" }]);
   }
 
@@ -672,6 +673,48 @@ async function handleAdminState(msg, st, env) {
     return say(chat, `✅ ${n} poin ditambahkan. Saldo baru ${b + n}.`, env);
   }
 
+  // MENU BARU: KURANGI POIN MEMBER
+  if (st.action === "subtract_points_user") {
+    if (!/^\d+$/.test(txt)) {
+      return say(chat, "Masukkan Telegram User ID berupa angka.", env);
+    }
+
+    await setState(chat, {
+      action: "subtract_points_amount",
+      target: txt
+    }, env);
+
+    return say(chat, "Masukkan jumlah poin yang ingin dikurangi.", env);
+  }
+
+  if (st.action === "subtract_points_amount") {
+    const n = Number(txt);
+
+    if (!Number.isSafeInteger(n) || n < 1) {
+      return say(chat, "Masukkan jumlah poin positif berupa angka bulat.", env);
+    }
+
+    const current = await balance(st.target, env);
+
+    if (n > current) {
+      return say(
+        chat,
+        `Saldo member hanya ${current} poin. Tidak bisa mengurangi ${n} poin.\nMasukkan jumlah yang tidak melebihi saldo, atau kirim /cancel untuk membatalkan.`,
+        env
+      );
+    }
+
+    const remaining = current - n;
+    await setBalance(st.target, remaining, env);
+    await clearState(chat, env);
+
+    return say(
+      chat,
+      `✅ ${n} poin berhasil dikurangi dari member ${st.target}.\nSaldo sebelumnya: ${current} poin\nSaldo sekarang: ${remaining} poin.`,
+      env
+    );
+  }
+
   if (st.action === "check_balance") {
     if (!/^\d+$/.test(txt)) {
       return say(chat, "Masukkan User ID berupa angka.", env);
@@ -790,6 +833,7 @@ async function handleMessage(msg, env) {
     "📥 Tambah Video": ["add_video", "Kirim video dengan judul di caption."],
     "📸 Tambah Foto": ["add_photo", "Kirim foto asli. Bot akan memakai foto tersebut sebagai sumber preview blur."],
     "➕ Tambah Poin": ["add_points_user", "Masukkan Telegram User ID."],
+    "➖ Kurangi Poin": ["subtract_points_user", "Masukkan Telegram User ID member yang ingin dikurangi poinnya."],
     "👤 Cek Saldo": ["check_balance", "Masukkan Telegram User ID."],
     "🗑 Hapus Konten": ["delete_content", "Kirim ID saja, atau foto ID / video ID."],
     "✏️ Edit Judul": ["edit_title", "Kirim format: foto ID judul baru atau video ID judul baru."]
